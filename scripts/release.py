@@ -16,7 +16,7 @@ def main():
         'environment': environment,
         'branch': branch,
         'repository': 'github.com/topcoder-platform/files-api-v6',
-        'cluster': 'files-api-v6',
+        'cluster': 'General' if environment == 'dev' else 'files-api-v6',
         'service': 'files-api-v6',
         'taskFamily': 'files-api-v6',
         'images': {'files-api-v6': 'files-api-v6'},
