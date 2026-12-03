@@ -14,7 +14,7 @@ class ReleaseTests(unittest.TestCase):
             'environment': environment,
             'branch': 'develop' if environment == 'dev' else 'master',
             'repository': 'github.com/topcoder-platform/files-api-v6',
-            'cluster': 'files-api-v6', 'service': 'files-api-v6',
+            'cluster': 'General', 'service': 'files-api-v6',
             'taskFamily': 'files-api-v6', 'images': {'files-api-v6': 'files-api-v6'},
         }
 
@@ -38,7 +38,8 @@ class ReleaseTests(unittest.TestCase):
     def test_rejects_wrong_branch_tag_environment_and_destination(self):
         for override in [{'CIRCLE_BRANCH': 'feature'}, {'CIRCLE_TAG': 'release'},
                          {'FILES_DEPLOY_MANIFEST': json.dumps(self.manifest('prod'))},
-                         {'FILES_DEPLOY_MANIFEST': json.dumps({**self.manifest(), 'service': 'other'})}]:
+                         {'FILES_DEPLOY_MANIFEST': json.dumps({**self.manifest(), 'service': 'other'})},
+                         {'FILES_DEPLOY_MANIFEST': json.dumps({**self.manifest(), 'cluster': 'files-api-v6'})}]:
             with self.subTest(override=list(override)), patch.dict(os.environ, {
                 'DEPLOY_ENV': 'dev', 'CIRCLE_BRANCH': 'develop',
                 'FILES_DEPLOY_MANIFEST': json.dumps(self.manifest()), **override,
