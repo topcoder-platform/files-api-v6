@@ -24,7 +24,7 @@ class ReleaseTests(unittest.TestCase):
 
         def execute(command, check):
             path = Path(command[command.index('--manifest') + 1])
-            self.assertEqual(json.loads(path.read_text()), manifest)
+            self.assertEqual(json.loads(path.read_text()), {**manifest, 'imageUsers': {'files-api-v6': 'app'}})
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             self.assertTrue(check)
             observed.append(path)
