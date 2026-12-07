@@ -18,8 +18,14 @@ function issuerPolicies(): JwtIssuer[] | undefined {
   const setting = process.env.JWT_ISSUER_POLICIES;
   if (setting === undefined) return undefined;
   const policies = JSON.parse(setting) as JwtIssuer[];
-  if (!Array.isArray(policies) || !policies.length ||
-      policies.some(policy => policy.algorithm !== 'RS256' || !policy.audience || !policy.jwksUri)) {
+  if (
+    !Array.isArray(policies) ||
+    !policies.length ||
+    policies.some(
+      (policy) =>
+        policy.algorithm !== 'RS256' || !policy.audience || !policy.jwksUri,
+    )
+  ) {
     throw new Error('Expected explicit RS256 issuer policies');
   }
   return policies;
