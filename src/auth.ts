@@ -4,7 +4,7 @@ import {
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
-import { createJwtVerifier } from 'tc-core-library-js';
+import { createJwtVerifier, type JwtIssuer } from 'tc-core-library-js';
 import type { Request } from 'express';
 
 export interface JwtUser {
@@ -14,9 +14,27 @@ export interface JwtUser {
 
 export type MemberRequest = Request & { user: JwtUser };
 
+function issuerPolicies(): JwtIssuer[] | undefined {
+  const setting = process.env.JWT_ISSUER_POLICIES;
+  if (setting === undefined) return undefined;
+  const policies = JSON.parse(setting) as JwtIssuer[];
+  if (
+    !Array.isArray(policies) ||
+    !policies.length ||
+    policies.some(
+      (policy) =>
+        policy.algorithm !== 'RS256' || !policy.audience || !policy.jwksUri,
+    )
+  ) {
+    throw new Error('Expected explicit RS256 issuer policies');
+  }
+  return policies;
+}
+
 @Injectable()
 export class MemberGuard implements CanActivate {
   private readonly verifier = createJwtVerifier({
+    issuers: issuerPolicies(),
     AUTH_SECRET: process.env.AUTH_SECRET,
     VALID_ISSUERS: process.env.VALID_ISSUERS,
     JWT_AUDIENCE: process.env.JWT_AUDIENCE,

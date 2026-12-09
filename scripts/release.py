@@ -25,6 +25,9 @@ def main():
         raise ValueError('Deployment manifest does not match this service and environment.')
     if os.environ.get('CIRCLE_BRANCH') != branch or os.environ.get('CIRCLE_TAG'):
         raise ValueError('Deploy only the protected environment branch, never a tag.')
+    if environment == 'dev':
+        manifest['devJwtParameters'] = {'files-api-v6': ['/config/common/global-appvar/JWT_ISSUER_POLICIES']}
+        manifest['imageUsers'] = {'files-api-v6': 'app'}
     with tempfile.TemporaryDirectory(prefix='files-release-') as directory:
         path = Path(directory) / 'manifest.json'
         path.write_text(json.dumps(manifest))
