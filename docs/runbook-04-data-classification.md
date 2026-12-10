@@ -1,5 +1,11 @@
 # files-api-v6 — Data flow and classification
 
+## Personally identifiable information (PII)
+
+**Upload metadata.** The signing API processes the authenticated member ID, original filename, purpose, size and media type. A filename can disclose the applicant’s name. DynamoDB holds reservations and durable attachment-handle mappings. [uploads.service.ts](../src/uploads.service.ts) · [upload-controls.ts](../src/upload-controls.ts)
+
+**Document contents.** CVs, submissions and support attachments can contain names, postal addresses, phone numbers, email addresses and employment history. The browser transfers the bytes directly to private S3 storage. Protect both the object and any durable link or signed URL that permits its retrieval. Redact filenames and links when sharing diagnostics. [README.md](../README.md)
+
 ## Data in motion
 
 Validate the member, purpose, media type and size. Reserve capacity atomically and bind the grant to a server-selected destination. The client uses short-lived signed S3 requests. A durable attachment handle later resolves through DynamoDB to a short-lived read URL.
