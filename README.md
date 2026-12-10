@@ -63,3 +63,7 @@ Protected deployment contexts supply `FILES_DEPLOY_MANIFEST`; it is written only
 ### Temporary email-claim compatibility
 
 The shared verifier is pinned to `v4.0.0-rc.2` (commit `58de37670180e183e8378c3d203df0112a0414f6`) until production token issuance includes the verified-email claim. Email verification claims are temporarily not enforced. Signature, issuer, audience, expiry, member identity, and configured identity denylists remain enforced. After token issuance is deployed and existing sessions are handled, restore the enforcing verifier revision (`c2df92b2227089909ab6e229df0ec6b658bb431a` or its reviewed successor), update the lockfile, and restore missing/false-claim rejection tests before deploying.
+
+## Production technical and security runbook
+
+[Service overview and runbook contents](docs/runbook-01-service-overview.md)
