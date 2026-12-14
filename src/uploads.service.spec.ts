@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ForbiddenException,
+  NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { CreateMultipartUploadCommand, S3Client } from '@aws-sdk/client-s3';
@@ -527,6 +528,28 @@ describe('Uppy S3 uploads', () => {
       await expect(service.scan(review.token, member)).rejects.toThrow(
         ForbiddenException,
       );
+    });
+
+    it('reports scan status for UI indicators without signing a read', async () => {
+      const session = await service.create(forumFile, member);
+      const handle = session.url.split('/').at(-1)!;
+      scans.status.mockResolvedValueOnce('pending');
+      await expect(service.downloadStatus(handle)).resolves.toEqual({
+        status: 'pending',
+      });
+      expect(controls.throttle).toHaveBeenLastCalledWith(session.key, 'status');
+      scans.status.mockRejectedValueOnce(new NotFoundException());
+      await expect(service.downloadStatus(handle)).resolves.toEqual({
+        status: 'unavailable',
+      });
+      const review = await service.create(
+        { ...file, purpose: 'review' },
+        member,
+      );
+      await expect(
+        service.downloadStatus(review.url.split('/').at(-1)!),
+      ).resolves.toEqual({ status: 'clean' });
+      expect(signed).not.toHaveBeenCalled();
     });
   });
 });

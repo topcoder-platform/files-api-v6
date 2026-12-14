@@ -375,7 +375,7 @@ export class UploadsService {
     }
   }
 
-  async download(token: string): Promise<string> {
+  private async readGrant(token: string): Promise<UploadGrant> {
     // Keep resolving previously saved, self-contained download grants.
     const grant = this.decode(
       'download',
@@ -386,6 +386,32 @@ export class UploadsService {
     // No capability can expose a competition submission, including a DMZ ZIP.
     if (grant.purpose === 'submission')
       throw new ForbiddenException('Use submission download authorization.');
+    return grant;
+  }
+
+  /**
+   * Reports whether a download link is servable, so UIs can show scan progress.
+   * Forum attachments request their AV scan when none is outstanding; other
+   * purposes are not scanned and are always `clean`.
+   * @param token durable download handle or legacy self-contained grant.
+   * @returns `unavailable` when the upload never completed.
+   */
+  async downloadStatus(
+    token: string,
+  ): Promise<{ status: ForumScanStatus | 'unavailable' }> {
+    const grant = await this.readGrant(token);
+    await this.controls.throttle(grant.key, 'status');
+    if (grant.purpose !== 'forum') return { status: 'clean' };
+    try {
+      return { status: await this.scans.status(grant) };
+    } catch (error) {
+      if (error instanceof NotFoundException) return { status: 'unavailable' };
+      throw error;
+    }
+  }
+
+  async download(token: string): Promise<string> {
+    const grant = await this.readGrant(token);
     await this.controls.throttle(grant.key, 'download');
     if (grant.purpose === 'forum') {
       // Only scanned objects are served. Images render inline; everything else,
