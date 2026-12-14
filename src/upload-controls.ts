@@ -9,6 +9,7 @@ import {
   TransactWriteItemsCommand,
   UpdateItemCommand,
   GetItemCommand,
+  DeleteItemCommand,
 } from '@aws-sdk/client-dynamodb';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -292,6 +293,49 @@ export class UploadControls {
     if (!item?.grant?.S)
       throw new ForbiddenException('Invalid download handle.');
     return item.grant.S;
+  }
+  /**
+   * Claims the right to publish one AV scan request for an object key.
+   * A claim older than `staleSeconds` can be re-claimed so a lost request is
+   * retried; claims expire after a day because scan verdicts live in S3.
+   * @returns true when this caller should publish the scan request.
+   */
+  async claimScan(key: string, staleSeconds = 15 * 60): Promise<boolean> {
+    const now = Math.floor(Date.now() / 1000);
+    try {
+      await this.db.send(
+        new UpdateItemCommand({
+          TableName: this.table(),
+          Key: { pk: { S: `scan:${identifier(key)}` } },
+          UpdateExpression: 'SET requested = :now, #ttl = :ttl',
+          ConditionExpression: 'attribute_not_exists(pk) OR requested < :stale',
+          ExpressionAttributeNames: { '#ttl': 'ttl' },
+          ExpressionAttributeValues: {
+            ':now': { N: String(now) },
+            ':stale': { N: String(now - staleSeconds) },
+            ':ttl': { N: String(now + 86400) },
+          },
+        }),
+      );
+      return true;
+    } catch (error) {
+      if ((error as Error).name === 'ConditionalCheckFailedException')
+        return false;
+      this.unavailable();
+    }
+  }
+  /** Drops a scan claim after its request could not be published. */
+  async releaseScan(key: string): Promise<void> {
+    try {
+      await this.db.send(
+        new DeleteItemCommand({
+          TableName: this.table(),
+          Key: { pk: { S: `scan:${identifier(key)}` } },
+        }),
+      );
+    } catch {
+      this.unavailable();
+    }
   }
   async selectSingle(key: string): Promise<void> {
     try {
