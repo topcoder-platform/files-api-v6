@@ -226,11 +226,12 @@ export class UploadControls {
   }
   async throttle(
     userId: string,
-    scope: 'sign' | 'download' | 'multipart',
+    scope: 'sign' | 'download' | 'status' | 'multipart',
   ): Promise<void> {
     const w = this.window(60);
+    // Status polls use their own counter so they never consume download capacity.
     const limit = positiveSetting(
-      scope === 'download'
+      scope === 'download' || scope === 'status'
         ? 'UPLOAD_MAX_DOWNLOADS_PER_MINUTE'
         : 'UPLOAD_MAX_SIGN_REQUESTS_PER_MINUTE',
       300,

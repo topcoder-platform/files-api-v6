@@ -51,6 +51,14 @@ export class UploadsController {
     return this.uploads.createMultipart(token);
   }
 
+  /** Scan state of a download link; forum UIs poll this while a file is scanned. */
+  @Get(':token/status')
+  @Header('Cache-Control', 'private, no-store')
+  @Header('Referrer-Policy', 'no-referrer')
+  downloadStatus(@Param('token') token: string) {
+    return this.uploads.downloadStatus(token);
+  }
+
   @Get(':token')
   @Header('Cache-Control', 'private, no-store')
   @Header('Referrer-Policy', 'no-referrer')
