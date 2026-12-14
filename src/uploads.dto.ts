@@ -72,3 +72,9 @@ export class SignUploadDto {
   @Max(10000)
   partNumber?: number;
 }
+
+export class ScanUploadDto {
+  @IsString()
+  @MaxLength(4096)
+  token: string;
+}

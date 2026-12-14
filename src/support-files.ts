@@ -40,6 +40,33 @@ const ALLOWED_MIME_TYPES_BY_EXTENSION: Readonly<
   '.zip': ['application/zip', 'application/x-zip-compressed'],
 };
 
+/** Raster images that browsers may render inline from a scanned forum post. */
+export const INLINE_FORUM_IMAGE_TYPES = /^image\/(png|jpeg|gif|webp)$/;
+
+function allowedAttachment(filename: string, contentType: string): boolean {
+  const name = filename.trim();
+  const extension = name.slice(name.lastIndexOf('.')).toLowerCase();
+  return (
+    name.includes('.') &&
+    !!ALLOWED_MIME_TYPES_BY_EXTENSION[extension]?.includes(
+      contentType.trim().toLowerCase(),
+    )
+  );
+}
+
+/**
+ * Forum attachments share the Support allowlist: documents, archives, text,
+ * and raster images. HTML, SVG, scripts, executables, and mismatched
+ * extension/MIME pairs are rejected before quota is reserved.
+ */
+export function validateForumFile(filename: string, contentType: string): void {
+  if (!allowedAttachment(filename, contentType)) {
+    throw new BadRequestException(
+      'This file type is not allowed for forum attachments.',
+    );
+  }
+}
+
 export function validateSupportFile(
   filename: string,
   contentType: string,
