@@ -1,0 +1,51 @@
+# Trivy reports every third-party license found in the npm lockfile as a
+# code-scanning finding. The licenses below were reviewed for this service and
+# are accepted; each exception is limited to package-lock.json so a license
+# introduced in any other manifest is still reported.
+licenses:
+  - id: MIT
+    paths:
+      - "package-lock.json"
+    statement: "Permissive license approved for runtime and development dependencies."
+  - id: Apache-2.0
+    paths:
+      - "package-lock.json"
+    statement: "Permissive license approved for runtime and development dependencies (AWS SDK, Smithy, etc.)."
+  - id: ISC
+    paths:
+      - "package-lock.json"
+    statement: "Permissive license approved for runtime and development dependencies."
+  - id: BSD-3-Clause
+    paths:
+      - "package-lock.json"
+    statement: "Permissive license approved for runtime and development dependencies."
+  - id: BSD-2-Clause
+    paths:
+      - "package-lock.json"
+    statement: "Permissive license approved; used only by ESLint tooling and uri-js (dev dependencies)."
+  - id: "Apache-2.0 AND MIT"
+    paths:
+      - "package-lock.json"
+    statement: "Both component licenses are permissive and approved."
+  - id: 0BSD
+    paths:
+      - "package-lock.json"
+    statement: "Public-domain-equivalent permissive license (tslib)."
+  - id: "(MIT OR CC0-1.0)"
+    paths:
+      - "package-lock.json"
+    statement: "Dual permissive license; type-fest is a dev-only (type definitions) dependency."
+  # caniuse-lite ships browser-support data under CC-BY-4.0. It is a dev-only
+  # dependency (Babel/Jest toolchain) and is not installed in the runtime image
+  # (npm prune --omit=dev), so no attribution obligation reaches the service.
+  - id: CC-BY-4.0
+    paths:
+      - "package-lock.json"
+    statement: "caniuse-lite data, dev-only dependency; pruned from the production image."
+  # BlueOak-1.0.0 is a permissive license that Trivy cannot classify. It is used
+  # by isaacs packages (glob, minimatch, minipass, lru-cache, path-scurry,
+  # @isaacs/nonrecursive-glob-match), all of which are dev-only in this lockfile.
+  - id: BlueOak-1.0.0
+    paths:
+      - "package-lock.json"
+    statement: "Permissive license; isaacs glob/minimatch packages are dev-only dependencies here."
