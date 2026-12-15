@@ -14,11 +14,13 @@ import type { Response } from 'express';
 import { createBusApiClient, type BusApiClient } from 'tc-core-library-js';
 import { UploadControls } from './upload-controls';
 
-/** Upload metadata needed to locate and scan one forum attachment. */
+/** Upload metadata needed to locate and scan one attachment (forum, CV, …). */
 export interface ForumScanTarget {
   bucket: string;
   key: string;
   filename: string;
+  /** Upload purpose reported to the scanner; defaults to `forum`. */
+  purpose?: string;
 }
 
 export type ForumScanStatus = 'clean' | 'infected' | 'pending';
@@ -44,7 +46,7 @@ export class ForumScanPendingException extends HttpException {
       {
         statusCode: 409,
         message:
-          'This attachment is being scanned for malware. Please try again shortly.',
+          'This file is being scanned for malware. Please try again shortly.',
         retryAfter: FORUM_SCAN_RETRY_SECONDS,
       },
       409,
@@ -64,7 +66,8 @@ export class ForumScanPendingFilter implements ExceptionFilter {
 }
 
 /**
- * Routes forum attachments through av-scanner-v6, matching submissions.
+ * Routes forum attachments, CVs, and other scanned attachment purposes
+ * through av-scanner-v6, matching submissions.
  *
  * Uploads land in the forum DMZ bucket. `avscan.action.scan` asks the scanner
  * to move each object to the clean or quarantine bucket under the same key, so
@@ -161,7 +164,7 @@ export class ForumAttachmentScans {
         // No message key: av-scanner-v6 rejects unknown envelope fields.
         'mime-type': 'application/json',
         payload: {
-          purpose: 'forum',
+          purpose: target.purpose ?? 'forum',
           url,
           // The scanner uses fileName as the destination key; keeping the upload
           // key lets every existing download handle find its scanned object.
@@ -215,7 +218,7 @@ export class ForumAttachmentScans {
     const status = await this.status(target);
     if (status === 'infected')
       throw new ForbiddenException(
-        'This attachment failed the malware scan and is not available.',
+        'This file failed the malware scan and is not available.',
       );
     if (status === 'pending') throw new ForumScanPendingException();
     return this.cleanBucket();
