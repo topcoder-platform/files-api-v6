@@ -110,7 +110,7 @@ describe('Uppy S3 uploads', () => {
       );
     expect(controls.reserve).not.toHaveBeenCalled();
   });
-  it('reserves an inclusive two-MiB Support file and signs only that size in the attachment bucket', async () => {
+  it('reserves an inclusive two-MiB Support file and signs only that size in the scan DMZ bucket', async () => {
     const session = await service.create(
       {
         purpose: 'support',
@@ -120,7 +120,7 @@ describe('Uppy S3 uploads', () => {
       },
       member,
     );
-    expect(session.bucket).toBe('attachments');
+    expect(session.bucket).toBe('forum-dmz');
     expect(session.key).toMatch(/^uppy\/support\/[^/]+\/evidence.pdf$/);
     expect(session.url).toMatch(/^https:\/\/api.example\/v6\/uploads\/files\//);
     expect(controls.reserve).toHaveBeenCalledWith(
@@ -365,7 +365,7 @@ describe('Uppy S3 uploads', () => {
         const handle = session.url.split('/').at(-1)!;
         await service.download(handle);
         expect((signed.mock.calls.at(-1)?.[1] as any).input).toMatchObject({
-          Bucket: purpose === 'forum' ? 'forum-clean' : session.bucket,
+          Bucket: purpose === 'project' ? session.bucket : 'forum-clean',
           Key: session.key,
           ResponseContentDisposition: `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`,
         });
@@ -414,11 +414,11 @@ describe('Uppy S3 uploads', () => {
   });
   it('preserves DOCX MIME type and forces active content to download for every attachment destination', async () => {
     for (const [purpose, bucket] of [
-      ['cv', 'attachments'],
+      ['cv', 'forum-dmz'],
       ['project', 'project-files'],
       ['showcase', 'showcase-files'],
-      ['engagement', 'attachments'],
-      ['review', 'attachments'],
+      ['engagement', 'forum-dmz'],
+      ['review', 'forum-dmz'],
     ] as const) {
       const session = await service.create(
         {
@@ -437,6 +437,10 @@ describe('Uppy S3 uploads', () => {
       if (purpose !== 'showcase') {
         await service.download(session.url.split('/').at(-1)!);
         const input = (signed.mock.calls.at(-1)?.[1] as any).input;
+        // Scanned purposes are only ever read from the clean bucket.
+        expect(input.Bucket).toBe(
+          purpose === 'project' ? 'project-files' : 'forum-clean',
+        );
         expect(input.ResponseContentDisposition).toMatch(/^attachment;/);
         expect(input.ResponseContentType).toBe(
           purpose === 'cv'
@@ -521,11 +525,11 @@ describe('Uppy S3 uploads', () => {
       await expect(
         service.scan(session.token, { userId: '999', isMachine: false }),
       ).rejects.toThrow(ForbiddenException);
-      const review = await service.create(
-        { ...file, purpose: 'review' },
+      const project = await service.create(
+        { ...file, purpose: 'project' },
         member,
       );
-      await expect(service.scan(review.token, member)).rejects.toThrow(
+      await expect(service.scan(project.token, member)).rejects.toThrow(
         ForbiddenException,
       );
     });
@@ -542,14 +546,94 @@ describe('Uppy S3 uploads', () => {
       await expect(service.downloadStatus(handle)).resolves.toEqual({
         status: 'unavailable',
       });
-      const review = await service.create(
-        { ...file, purpose: 'review' },
+      const project = await service.create(
+        { ...file, purpose: 'project' },
         member,
       );
+      scans.status.mockClear();
       await expect(
-        service.downloadStatus(review.url.split('/').at(-1)!),
+        service.downloadStatus(project.url.split('/').at(-1)!),
       ).resolves.toEqual({ status: 'clean' });
+      expect(scans.status).not.toHaveBeenCalled();
       expect(signed).not.toHaveBeenCalled();
+    });
+    describe('CVs and other attachments (PM-6899)', () => {
+      const cv = {
+        ...file,
+        purpose: 'cv' as const,
+        filename: 'resume.pdf',
+        contentType: 'application/pdf',
+        size: 1024,
+      };
+
+      it.each(['cv', 'engagement', 'review', 'support'] as const)(
+        'stores %s uploads in the scan DMZ bucket and lets the uploader request a scan',
+        async (purpose) => {
+          const session = await service.create(
+            {
+              ...cv,
+              purpose,
+              filename: 'evidence.pdf',
+            },
+            member,
+          );
+          expect(session.bucket).toBe('forum-dmz');
+          expect(session.key).toMatch(new RegExp(`^uppy/${purpose}/`));
+          scans.status.mockResolvedValueOnce('pending');
+          await expect(service.scan(session.token, member)).resolves.toEqual({
+            status: 'pending',
+          });
+          expect(scans.status).toHaveBeenLastCalledWith(
+            expect.objectContaining({ purpose, key: session.key }),
+          );
+        },
+      );
+
+      it('serves a scanned CV inline from the clean bucket', async () => {
+        const session = await service.create(cv, member);
+        await service.download(session.url.split('/').at(-1)!);
+        expect((signed.mock.calls.at(-1)?.[1] as any).input).toMatchObject({
+          Bucket: 'forum-clean',
+          Key: session.key,
+          ResponseContentType: 'application/pdf',
+          ResponseContentDisposition: expect.stringMatching(/^inline;/),
+        });
+      });
+
+      it('never signs a CV read while pending or after quarantine', async () => {
+        const session = await service.create(cv, member);
+        const handle = session.url.split('/').at(-1)!;
+        scans.cleanLocation.mockRejectedValueOnce(
+          new ForumScanPendingException(),
+        );
+        await expect(service.download(handle)).rejects.toThrow(
+          ForumScanPendingException,
+        );
+        scans.cleanLocation.mockRejectedValueOnce(
+          new ForbiddenException('failed the malware scan'),
+        );
+        await expect(service.download(handle)).rejects.toThrow(
+          ForbiddenException,
+        );
+        expect(signed).not.toHaveBeenCalled();
+      });
+
+      it('scans CVs uploaded before scanning from their original bucket', async () => {
+        const session = await service.create(cv, member);
+        const payload = JSON.parse(
+          Buffer.from(session.token.split('.')[0]!, 'base64url').toString(),
+        );
+        // A pre-scanning grant recorded the shared attachment bucket.
+        const legacy = { ...payload, bucket: 'attachments' };
+        const handle = session.url.split('/').at(-1)!;
+        controls.resolveDownload.mockResolvedValueOnce(
+          (service as any).encode('download', legacy),
+        );
+        await service.download(handle);
+        expect(scans.cleanLocation).toHaveBeenLastCalledWith(
+          expect.objectContaining({ bucket: 'attachments', key: session.key }),
+        );
+      });
     });
   });
 });

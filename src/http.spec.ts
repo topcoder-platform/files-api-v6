@@ -5,6 +5,7 @@ import request from 'supertest';
 import { AppModule } from './app.module';
 import { UploadControls, UploadLimitException } from './upload-controls';
 import { UploadLimitFilter } from './request-controls';
+import { ForumAttachmentScans } from './forum-scans';
 
 jest.mock('@aws-sdk/s3-request-presigner', () => ({
   getSignedUrl: jest.fn().mockResolvedValue('https://signed.example/file'),
@@ -46,6 +47,10 @@ describe('Files API HTTP contract', () => {
     state: jest.fn().mockResolvedValue({}),
     selectSingle: jest.fn().mockResolvedValue(undefined),
   };
+  const scans = {
+    status: jest.fn().mockResolvedValue('clean'),
+    cleanLocation: jest.fn().mockResolvedValue('scan-clean'),
+  };
   beforeAll(async () => {
     Object.assign(process.env, {
       AUTH_SECRET: secret,
@@ -55,6 +60,7 @@ describe('Files API HTTP contract', () => {
       AWS_REGION: 'us-east-1',
       UPLOAD_SIGNING_SECRET: 'test-only-upload-secret-at-least-32-bytes',
       UPLOAD_ATTACHMENT_BUCKET: 'attachments',
+      UPLOAD_FORUM_DMZ_BUCKET: 'scan-dmz',
       UPLOAD_PUBLIC_API_URL: 'https://api.example/v6/uploads/files',
     });
     const module = await Test.createTestingModule({
@@ -62,6 +68,8 @@ describe('Files API HTTP contract', () => {
     })
       .overrideProvider(UploadControls)
       .useValue(controls)
+      .overrideProvider(ForumAttachmentScans)
+      .useValue(scans)
       .compile();
     app = module.createNestApplication();
     app.setGlobalPrefix('v6');
@@ -140,7 +148,8 @@ describe('Files API HTTP contract', () => {
     expect(session.url).toMatch(
       /^https:\/\/api\.example\/v6\/uploads\/files\/[A-Za-z0-9_-]{32}$/,
     );
-    expect(session.bucket).toBe('attachments');
+    // CVs upload to the scan DMZ and are read only after a clean verdict.
+    expect(session.bucket).toBe('scan-dmz');
     await request(app.getHttpServer())
       .post('/v6/uploads/files/sign')
       .set('Authorization', auth)

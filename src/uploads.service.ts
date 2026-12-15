@@ -42,14 +42,26 @@ interface UploadGrant {
   expires: number;
 }
 
+/**
+ * Purposes whose files are served through download handles only after an
+ * av-scanner-v6 verdict. New uploads land in the scan DMZ bucket and are moved
+ * to its clean or quarantine bucket under the same key (VAPT 7.5, PM-6899).
+ * Files uploaded before scanning (in the shared attachment bucket) are scanned
+ * on first access. Submissions use their own scan pipeline; project and
+ * showcase files are not served through download handles.
+ */
+export const SCANNED_PURPOSES: ReadonlySet<UploadPurpose> =
+  new Set<UploadPurpose>(['forum', 'cv', 'engagement', 'review', 'support']);
+
 /** Server-owned destinations; the browser never chooses a bucket or an arbitrary key. */
 const bucketVariables: Record<UploadPurpose, string> = {
   submission: 'SUBMISSION_DMZ_S3_BUCKET',
-  cv: 'UPLOAD_ATTACHMENT_BUCKET',
-  engagement: 'UPLOAD_ATTACHMENT_BUCKET',
-  review: 'UPLOAD_ATTACHMENT_BUCKET',
-  support: 'UPLOAD_ATTACHMENT_BUCKET',
-  // Unscanned forum uploads; av-scanner-v6 moves them to clean or quarantine.
+  // Unscanned uploads; av-scanner-v6 moves them to clean or quarantine. The
+  // forum bucket trio is shared by every scanned purpose (see SCANNED_PURPOSES).
+  cv: 'UPLOAD_FORUM_DMZ_BUCKET',
+  engagement: 'UPLOAD_FORUM_DMZ_BUCKET',
+  review: 'UPLOAD_FORUM_DMZ_BUCKET',
+  support: 'UPLOAD_FORUM_DMZ_BUCKET',
   forum: 'UPLOAD_FORUM_DMZ_BUCKET',
   project: 'UPLOAD_PROJECT_BUCKET',
   showcase: 'UPLOAD_SHOWCASE_BUCKET',
@@ -350,7 +362,7 @@ export class UploadsService {
   }
 
   /**
-   * Submits a completed forum upload for malware scanning.
+   * Submits a completed upload of a scanned purpose for malware scanning.
    * @param token upload grant returned by session creation.
    * @returns current verdict; `pending` until av-scanner-v6 moves the object.
    * @throws ConflictException when the S3 upload has not completed.
@@ -361,7 +373,7 @@ export class UploadsService {
   ): Promise<{ status: ForumScanStatus }> {
     const userId = this.member(user);
     const grant = this.decode('upload', token);
-    if (grant.userId !== userId || grant.purpose !== 'forum')
+    if (grant.userId !== userId || !SCANNED_PURPOSES.has(grant.purpose))
       throw new ForbiddenException(
         'Upload grant does not authorize this request.',
       );
@@ -391,7 +403,7 @@ export class UploadsService {
 
   /**
    * Reports whether a download link is servable, so UIs can show scan progress.
-   * Forum attachments request their AV scan when none is outstanding; other
+   * Scanned purposes request their AV scan when none is outstanding; other
    * purposes are not scanned and are always `clean`.
    * @param token durable download handle or legacy self-contained grant.
    * @returns `unavailable` when the upload never completed.
@@ -401,7 +413,7 @@ export class UploadsService {
   ): Promise<{ status: ForumScanStatus | 'unavailable' }> {
     const grant = await this.readGrant(token);
     await this.controls.throttle(grant.key, 'status');
-    if (grant.purpose !== 'forum') return { status: 'clean' };
+    if (!SCANNED_PURPOSES.has(grant.purpose)) return { status: 'clean' };
     try {
       return { status: await this.scans.status(grant) };
     } catch (error) {
@@ -430,6 +442,11 @@ export class UploadsService {
         { expiresIn: 300 },
       );
     }
+    // Scanned purposes are served only from the clean bucket (409 while
+    // scanning, 403 when quarantined); other purposes from their own bucket.
+    const bucket = SCANNED_PURPOSES.has(grant.purpose)
+      ? await this.scans.cleanLocation(grant)
+      : grant.bucket;
     const inline = /^(image\/(png|jpeg|gif|webp|avif)|application\/pdf)$/.test(
       grant.contentType,
     );
@@ -439,7 +456,7 @@ export class UploadsService {
     return getSignedUrl(
       this.s3,
       new GetObjectCommand({
-        Bucket: grant.bucket,
+        Bucket: bucket,
         Key: grant.key,
         ResponseContentType:
           inline || officeDocument
