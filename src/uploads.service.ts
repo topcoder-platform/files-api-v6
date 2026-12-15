@@ -1,7 +1,9 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
+  NotFoundException,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -19,8 +21,11 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
 import { JwtUser } from './auth';
 import { UploadControls } from './upload-controls';
+import { ForumAttachmentScans, ForumScanStatus } from './forum-scans';
 import {
+  INLINE_FORUM_IMAGE_TYPES,
   MAX_SUPPORT_ATTACHMENT_BYTES,
+  validateForumFile,
   validateSupportFile,
 } from './support-files';
 import { CreateUploadDto, SignUploadDto, UploadPurpose } from './uploads.dto';
@@ -44,14 +49,18 @@ const bucketVariables: Record<UploadPurpose, string> = {
   engagement: 'UPLOAD_ATTACHMENT_BUCKET',
   review: 'UPLOAD_ATTACHMENT_BUCKET',
   support: 'UPLOAD_ATTACHMENT_BUCKET',
-  forum: 'UPLOAD_FORUM_BUCKET',
+  // Unscanned forum uploads; av-scanner-v6 moves them to clean or quarantine.
+  forum: 'UPLOAD_FORUM_DMZ_BUCKET',
   project: 'UPLOAD_PROJECT_BUCKET',
   showcase: 'UPLOAD_SHOWCASE_BUCKET',
 };
 
 @Injectable()
 export class UploadsService {
-  constructor(private readonly controls: UploadControls) {}
+  constructor(
+    private readonly controls: UploadControls,
+    private readonly scans: ForumAttachmentScans,
+  ) {}
   private readonly s3 = new S3Client({
     region: process.env.AWS_REGION || 'us-east-1',
     // Multipart allocation must not be retried after an ambiguous response.
@@ -134,6 +143,9 @@ export class UploadsService {
     }
     if (input.purpose === 'support') {
       validateSupportFile(input.filename, input.contentType);
+    }
+    if (input.purpose === 'forum') {
+      validateForumFile(input.filename, input.contentType);
     }
     const variable = bucketVariables[input.purpose];
     if (!variable) throw new BadRequestException('Unsupported upload purpose.');
@@ -337,7 +349,33 @@ export class UploadsService {
     return `<InitiateMultipartUploadResult><Bucket>${escape(grant.bucket)}</Bucket><Key>${escape(grant.key)}</Key><UploadId>${escape(state.uploadId)}</UploadId></InitiateMultipartUploadResult>`;
   }
 
-  async download(token: string): Promise<string> {
+  /**
+   * Submits a completed forum upload for malware scanning.
+   * @param token upload grant returned by session creation.
+   * @returns current verdict; `pending` until av-scanner-v6 moves the object.
+   * @throws ConflictException when the S3 upload has not completed.
+   */
+  async scan(
+    token: string,
+    user: JwtUser,
+  ): Promise<{ status: ForumScanStatus }> {
+    const userId = this.member(user);
+    const grant = this.decode('upload', token);
+    if (grant.userId !== userId || grant.purpose !== 'forum')
+      throw new ForbiddenException(
+        'Upload grant does not authorize this request.',
+      );
+    await this.controls.throttle(userId, 'sign');
+    try {
+      return { status: await this.scans.status(grant) };
+    } catch (error) {
+      if (error instanceof NotFoundException)
+        throw new ConflictException('The upload has not completed.');
+      throw error;
+    }
+  }
+
+  private async readGrant(token: string): Promise<UploadGrant> {
     // Keep resolving previously saved, self-contained download grants.
     const grant = this.decode(
       'download',
@@ -348,7 +386,50 @@ export class UploadsService {
     // No capability can expose a competition submission, including a DMZ ZIP.
     if (grant.purpose === 'submission')
       throw new ForbiddenException('Use submission download authorization.');
+    return grant;
+  }
+
+  /**
+   * Reports whether a download link is servable, so UIs can show scan progress.
+   * Forum attachments request their AV scan when none is outstanding; other
+   * purposes are not scanned and are always `clean`.
+   * @param token durable download handle or legacy self-contained grant.
+   * @returns `unavailable` when the upload never completed.
+   */
+  async downloadStatus(
+    token: string,
+  ): Promise<{ status: ForumScanStatus | 'unavailable' }> {
+    const grant = await this.readGrant(token);
+    await this.controls.throttle(grant.key, 'status');
+    if (grant.purpose !== 'forum') return { status: 'clean' };
+    try {
+      return { status: await this.scans.status(grant) };
+    } catch (error) {
+      if (error instanceof NotFoundException) return { status: 'unavailable' };
+      throw error;
+    }
+  }
+
+  async download(token: string): Promise<string> {
+    const grant = await this.readGrant(token);
     await this.controls.throttle(grant.key, 'download');
+    if (grant.purpose === 'forum') {
+      // Only scanned objects are served. Images render inline; everything else,
+      // including PDFs that can carry script, downloads as an opaque attachment.
+      const inline = INLINE_FORUM_IMAGE_TYPES.test(grant.contentType);
+      return getSignedUrl(
+        this.s3,
+        new GetObjectCommand({
+          Bucket: await this.scans.cleanLocation(grant),
+          Key: grant.key,
+          ResponseContentType: inline
+            ? grant.contentType
+            : 'application/octet-stream',
+          ResponseContentDisposition: `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(grant.filename)}`,
+        }),
+        { expiresIn: 300 },
+      );
+    }
     const inline = /^(image\/(png|jpeg|gif|webp|avif)|application\/pdf)$/.test(
       grant.contentType,
     );

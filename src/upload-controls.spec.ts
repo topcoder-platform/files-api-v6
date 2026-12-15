@@ -124,4 +124,24 @@ describe('Shared upload controls failure behavior', () => {
     ).rejects.toThrow(UploadLimitException);
     expect(send).not.toHaveBeenCalled();
   });
+  it('claims a forum scan once and re-claims only stale requests', async () => {
+    jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-01-01T00:00:00Z'));
+    const send = jest
+      .spyOn(DynamoDBClient.prototype, 'send')
+      .mockResolvedValueOnce({} as never)
+      .mockRejectedValueOnce({
+        name: 'ConditionalCheckFailedException',
+      } as never);
+    const controls = new UploadControls();
+    await expect(controls.claimScan('uppy/forum/a/b.pdf')).resolves.toBe(true);
+    await expect(controls.claimScan('uppy/forum/a/b.pdf')).resolves.toBe(false);
+    const input = (send.mock.calls[0][0] as unknown as { input: any }).input;
+    expect(input.Key.pk.S).toBe(`scan:${identifier('uppy/forum/a/b.pdf')}`);
+    expect(input.ConditionExpression).toBe(
+      'attribute_not_exists(pk) OR requested < :stale',
+    );
+    expect(Number(input.ExpressionAttributeValues[':stale'].N)).toBe(
+      Date.parse('2026-01-01T00:00:00Z') / 1000 - 900,
+    );
+  });
 });
