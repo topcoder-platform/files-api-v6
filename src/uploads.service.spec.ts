@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ForbiddenException,
+  NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { CreateMultipartUploadCommand, S3Client } from '@aws-sdk/client-s3';
@@ -8,6 +9,7 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { createHmac } from 'node:crypto';
 import { UPLOAD_PART_SIZE, UploadsService } from './uploads.service';
 import { UploadControls } from './upload-controls';
+import { ForumAttachmentScans, ForumScanPendingException } from './forum-scans';
 
 jest.mock('@aws-sdk/s3-request-presigner', () => ({
   getSignedUrl: jest.fn().mockResolvedValue('https://signed.example/file'),
@@ -32,12 +34,13 @@ describe('Uppy S3 uploads', () => {
     saveMultipart: jest.Mock;
     resolveDownload: jest.Mock;
   };
+  let scans: { status: jest.Mock; cleanLocation: jest.Mock };
   beforeEach(() => {
     Object.assign(process.env, {
       UPLOAD_SIGNING_SECRET: 'test-only-upload-secret',
       SUBMISSION_DMZ_S3_BUCKET: 'submission-dmz',
       UPLOAD_ATTACHMENT_BUCKET: 'attachments',
-      UPLOAD_FORUM_BUCKET: 'forum-files',
+      UPLOAD_FORUM_DMZ_BUCKET: 'forum-dmz',
       UPLOAD_PROJECT_BUCKET: 'project-files',
       UPLOAD_SHOWCASE_BUCKET: 'showcase-files',
       UPLOAD_SHOWCASE_CDN_URL: 'https://showcase.example',
@@ -61,7 +64,14 @@ describe('Uppy S3 uploads', () => {
       claimMultipart: jest.fn().mockResolvedValue(true),
       saveMultipart: jest.fn().mockResolvedValue(undefined),
     };
-    service = new UploadsService(controls as unknown as UploadControls);
+    scans = {
+      status: jest.fn().mockResolvedValue('clean'),
+      cleanLocation: jest.fn().mockResolvedValue('forum-clean'),
+    };
+    service = new UploadsService(
+      controls as unknown as UploadControls,
+      scans as unknown as ForumAttachmentScans,
+    );
     signed.mockClear();
   });
   afterEach(() => jest.restoreAllMocks());
@@ -100,7 +110,7 @@ describe('Uppy S3 uploads', () => {
       );
     expect(controls.reserve).not.toHaveBeenCalled();
   });
-  it('reserves an inclusive two-MiB Support file and signs only that size in the attachment bucket', async () => {
+  it('reserves an inclusive two-MiB Support file and signs only that size in the scan DMZ bucket', async () => {
     const session = await service.create(
       {
         purpose: 'support',
@@ -110,7 +120,7 @@ describe('Uppy S3 uploads', () => {
       },
       member,
     );
-    expect(session.bucket).toBe('attachments');
+    expect(session.bucket).toBe('forum-dmz');
     expect(session.key).toMatch(/^uppy\/support\/[^/]+\/evidence.pdf$/);
     expect(session.url).toMatch(/^https:\/\/api.example\/v6\/uploads\/files\//);
     expect(controls.reserve).toHaveBeenCalledWith(
@@ -343,7 +353,7 @@ describe('Uppy S3 uploads', () => {
     async (purpose) => {
       for (const filename of [
         'bird-species-classification-master (2).zip',
-        `${'x'.repeat(240)} (1).mp4`,
+        `${'x'.repeat(240)} (1).${purpose === 'forum' ? 'zip' : 'mp4'}`,
       ]) {
         const session = await service.create(
           { ...file, purpose, filename, contextId: '1001120' },
@@ -355,7 +365,7 @@ describe('Uppy S3 uploads', () => {
         const handle = session.url.split('/').at(-1)!;
         await service.download(handle);
         expect((signed.mock.calls.at(-1)?.[1] as any).input).toMatchObject({
-          Bucket: session.bucket,
+          Bucket: purpose === 'project' ? session.bucket : 'forum-clean',
           Key: session.key,
           ResponseContentDisposition: `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`,
         });
@@ -374,7 +384,10 @@ describe('Uppy S3 uploads', () => {
     },
   );
   it('continues resolving legacy long links without a handle lookup after upload expiry', async () => {
-    const session = await service.create({ ...file, purpose: 'forum' }, member);
+    const session = await service.create(
+      { ...file, purpose: 'review' },
+      member,
+    );
     const payload = session.token.split('.')[0];
     const signature = createHmac('sha256', process.env.UPLOAD_SIGNING_SECRET!)
       .update(`download:${payload}`)
@@ -401,12 +414,11 @@ describe('Uppy S3 uploads', () => {
   });
   it('preserves DOCX MIME type and forces active content to download for every attachment destination', async () => {
     for (const [purpose, bucket] of [
-      ['cv', 'attachments'],
-      ['forum', 'forum-files'],
+      ['cv', 'forum-dmz'],
       ['project', 'project-files'],
       ['showcase', 'showcase-files'],
-      ['engagement', 'attachments'],
-      ['review', 'attachments'],
+      ['engagement', 'forum-dmz'],
+      ['review', 'forum-dmz'],
     ] as const) {
       const session = await service.create(
         {
@@ -425,6 +437,10 @@ describe('Uppy S3 uploads', () => {
       if (purpose !== 'showcase') {
         await service.download(session.url.split('/').at(-1)!);
         const input = (signed.mock.calls.at(-1)?.[1] as any).input;
+        // Scanned purposes are only ever read from the clean bucket.
+        expect(input.Bucket).toBe(
+          purpose === 'project' ? 'project-files' : 'forum-clean',
+        );
         expect(input.ResponseContentDisposition).toMatch(/^attachment;/);
         expect(input.ResponseContentType).toBe(
           purpose === 'cv'
@@ -433,5 +449,191 @@ describe('Uppy S3 uploads', () => {
         );
       }
     }
+  });
+
+  describe('forum attachments (VAPT 7.5)', () => {
+    const forumFile = {
+      ...file,
+      purpose: 'forum' as const,
+      filename: 'design notes.pdf',
+      contentType: 'application/pdf',
+      size: 1024,
+    };
+
+    it('stores uploads in the unscanned DMZ bucket', async () => {
+      const session = await service.create(forumFile, member);
+      expect(session.bucket).toBe('forum-dmz');
+      expect(session.key).toMatch(/^uppy\/forum\//);
+    });
+
+    it.each([
+      ['xss.html', 'text/html'],
+      ['vector.svg', 'image/svg+xml'],
+      ['payload.exe', 'application/octet-stream'],
+      ['fake.pdf', 'text/html'],
+      ['noextension', 'application/pdf'],
+    ])('rejects %s (%s) before reserving quota', async (filename, type) => {
+      await expect(
+        service.create({ ...forumFile, filename, contentType: type }, member),
+      ).rejects.toThrow(BadRequestException);
+      expect(controls.reserve).not.toHaveBeenCalled();
+    });
+
+    it('serves scanned PDFs from the clean bucket as opaque downloads', async () => {
+      const session = await service.create(forumFile, member);
+      await service.download(session.url.split('/').at(-1)!);
+      expect(scans.cleanLocation).toHaveBeenCalledWith(
+        expect.objectContaining({ bucket: 'forum-dmz', key: session.key }),
+      );
+      expect((signed.mock.calls.at(-1)?.[1] as any).input).toMatchObject({
+        Bucket: 'forum-clean',
+        Key: session.key,
+        ResponseContentType: 'application/octet-stream',
+        ResponseContentDisposition: expect.stringMatching(/^attachment;/),
+      });
+    });
+
+    it('renders scanned raster images inline', async () => {
+      const session = await service.create(
+        { ...forumFile, filename: 'shot.png', contentType: 'image/png' },
+        member,
+      );
+      await service.download(session.url.split('/').at(-1)!);
+      expect((signed.mock.calls.at(-1)?.[1] as any).input).toMatchObject({
+        ResponseContentType: 'image/png',
+        ResponseContentDisposition: expect.stringMatching(/^inline;/),
+      });
+    });
+
+    it('never signs a read while the scan is pending', async () => {
+      const session = await service.create(forumFile, member);
+      scans.cleanLocation.mockRejectedValueOnce(
+        new ForumScanPendingException(),
+      );
+      await expect(
+        service.download(session.url.split('/').at(-1)!),
+      ).rejects.toThrow(ForumScanPendingException);
+      expect(signed).not.toHaveBeenCalled();
+    });
+
+    it('lets only the uploading member request a forum scan', async () => {
+      const session = await service.create(forumFile, member);
+      scans.status.mockResolvedValueOnce('pending');
+      await expect(service.scan(session.token, member)).resolves.toEqual({
+        status: 'pending',
+      });
+      await expect(
+        service.scan(session.token, { userId: '999', isMachine: false }),
+      ).rejects.toThrow(ForbiddenException);
+      const project = await service.create(
+        { ...file, purpose: 'project' },
+        member,
+      );
+      await expect(service.scan(project.token, member)).rejects.toThrow(
+        ForbiddenException,
+      );
+    });
+
+    it('reports scan status for UI indicators without signing a read', async () => {
+      const session = await service.create(forumFile, member);
+      const handle = session.url.split('/').at(-1)!;
+      scans.status.mockResolvedValueOnce('pending');
+      await expect(service.downloadStatus(handle)).resolves.toEqual({
+        status: 'pending',
+      });
+      expect(controls.throttle).toHaveBeenLastCalledWith(session.key, 'status');
+      scans.status.mockRejectedValueOnce(new NotFoundException());
+      await expect(service.downloadStatus(handle)).resolves.toEqual({
+        status: 'unavailable',
+      });
+      const project = await service.create(
+        { ...file, purpose: 'project' },
+        member,
+      );
+      scans.status.mockClear();
+      await expect(
+        service.downloadStatus(project.url.split('/').at(-1)!),
+      ).resolves.toEqual({ status: 'clean' });
+      expect(scans.status).not.toHaveBeenCalled();
+      expect(signed).not.toHaveBeenCalled();
+    });
+    describe('CVs and other attachments (PM-6899)', () => {
+      const cv = {
+        ...file,
+        purpose: 'cv' as const,
+        filename: 'resume.pdf',
+        contentType: 'application/pdf',
+        size: 1024,
+      };
+
+      it.each(['cv', 'engagement', 'review', 'support'] as const)(
+        'stores %s uploads in the scan DMZ bucket and lets the uploader request a scan',
+        async (purpose) => {
+          const session = await service.create(
+            {
+              ...cv,
+              purpose,
+              filename: 'evidence.pdf',
+            },
+            member,
+          );
+          expect(session.bucket).toBe('forum-dmz');
+          expect(session.key).toMatch(new RegExp(`^uppy/${purpose}/`));
+          scans.status.mockResolvedValueOnce('pending');
+          await expect(service.scan(session.token, member)).resolves.toEqual({
+            status: 'pending',
+          });
+          expect(scans.status).toHaveBeenLastCalledWith(
+            expect.objectContaining({ purpose, key: session.key }),
+          );
+        },
+      );
+
+      it('serves a scanned CV inline from the clean bucket', async () => {
+        const session = await service.create(cv, member);
+        await service.download(session.url.split('/').at(-1)!);
+        expect((signed.mock.calls.at(-1)?.[1] as any).input).toMatchObject({
+          Bucket: 'forum-clean',
+          Key: session.key,
+          ResponseContentType: 'application/pdf',
+          ResponseContentDisposition: expect.stringMatching(/^inline;/),
+        });
+      });
+
+      it('never signs a CV read while pending or after quarantine', async () => {
+        const session = await service.create(cv, member);
+        const handle = session.url.split('/').at(-1)!;
+        scans.cleanLocation.mockRejectedValueOnce(
+          new ForumScanPendingException(),
+        );
+        await expect(service.download(handle)).rejects.toThrow(
+          ForumScanPendingException,
+        );
+        scans.cleanLocation.mockRejectedValueOnce(
+          new ForbiddenException('failed the malware scan'),
+        );
+        await expect(service.download(handle)).rejects.toThrow(
+          ForbiddenException,
+        );
+        expect(signed).not.toHaveBeenCalled();
+      });
+
+      it('scans CVs uploaded before scanning from their original bucket', async () => {
+        const session = await service.create(cv, member);
+        const payload = JSON.parse(
+          Buffer.from(session.token.split('.')[0]!, 'base64url').toString(),
+        );
+        // A pre-scanning grant recorded the shared attachment bucket.
+        const legacy = { ...payload, bucket: 'attachments' };
+        const handle = session.url.split('/').at(-1)!;
+        controls.resolveDownload.mockResolvedValueOnce(
+          (service as any).encode('download', legacy),
+        );
+        await service.download(handle);
+        expect(scans.cleanLocation).toHaveBeenLastCalledWith(
+          expect.objectContaining({ bucket: 'attachments', key: session.key }),
+        );
+      });
+    });
   });
 });

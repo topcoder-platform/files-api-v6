@@ -4,6 +4,7 @@ import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { Request, Response, NextFunction } from 'express';
 import { AppModule } from './app.module';
+import { FORUM_SCAN_SETTINGS, ForumScanPendingFilter } from './forum-scans';
 
 async function bootstrap() {
   for (const key of [
@@ -13,11 +14,11 @@ async function bootstrap() {
     'UPLOAD_PUBLIC_API_URL',
     'SUBMISSION_DMZ_S3_BUCKET',
     'UPLOAD_ATTACHMENT_BUCKET',
-    'UPLOAD_FORUM_BUCKET',
     'UPLOAD_PROJECT_BUCKET',
     'UPLOAD_SHOWCASE_BUCKET',
     'UPLOAD_SHOWCASE_CDN_URL',
     'CORS_ORIGINS',
+    ...FORUM_SCAN_SETTINGS,
   ]) {
     if (!process.env[key])
       throw new Error(`Missing required configuration: ${key}`);
@@ -34,7 +35,7 @@ async function bootstrap() {
   });
   app.use(requestBudget());
   app.use(json({ limit: '16kb' }));
-  app.useGlobalFilters(new UploadLimitFilter());
+  app.useGlobalFilters(new UploadLimitFilter(), new ForumScanPendingFilter());
   app.use((_req: Request, res: Response, next: NextFunction) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
